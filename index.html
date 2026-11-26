@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0d0d0d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>ARRNN 스캐너</title>
+<!--
+  ARRNN 물류2팀 — 스마트폰 카메라 스캐너 (껍데기 페이지)
+  구글 Apps Script 웹앱은 격리된 틀 안에서 열려 카메라를 쓸 수 없다.
+  이 페이지가 위쪽에서 카메라로 바코드를 읽고, 아래에 띄운 입고검수 앱에 읽은 값을 보낸다 (postMessage).
+  이 파일에는 비밀번호·시트 주소가 없다. 앱 주소(/exec)는 처음 열 때 폰에 한 번 붙여 넣어 기기에 저장한다.
+-->
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+:root{--bg:#0d0d0d;--sf:#161616;--sf2:#1f1f1f;--bd:#2a2a2a;--tx:#e8e8e8;--mu:#aaa;--ok:#00ff88;--plt:#4db8ff;--warn:#ff6b35;}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;background:var(--bg);color:var(--tx);font-family:-apple-system,'Apple SD Gothic Neo','Noto Sans KR','Malgun Gothic',sans-serif;overflow:hidden}
+.app{display:flex;flex-direction:column;height:100vh;height:100dvh}
+.top{display:flex;align-items:center;gap:6px;padding:8px 10px;padding-top:calc(8px + env(safe-area-inset-top));background:var(--sf);border-bottom:1px solid var(--bd);flex-shrink:0}
+.top b{flex:1;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.top b small{font-size:12px;font-weight:400;color:var(--mu);margin-left:6px}
+.tb{background:var(--sf2);border:1.5px solid #444;color:var(--tx);border-radius:8px;padding:7px 10px;font-size:14px;font-weight:700;font-family:inherit;cursor:pointer;white-space:nowrap}
+.tb.on{border-color:var(--plt);color:var(--plt)}
+.cam{position:relative;height:34vh;min-height:190px;background:#000;flex-shrink:0;overflow:hidden}
+#reader{position:absolute;inset:0}
+#reader video{width:100%!important;height:100%!important;object-fit:cover}
+#reader canvas,#reader img,#reader #qr-shaded-region{display:none!important}
+.box{position:absolute;left:7%;right:7%;top:50%;height:42%;transform:translateY(-50%);border:3px solid rgba(255,255,255,.85);border-radius:12px;box-shadow:0 0 0 9999px rgba(0,0,0,.3);pointer-events:none;transition:border-color .15s}
+.box.hit{border-color:var(--ok)}.box.miss{border-color:var(--warn)}
+.msg{position:absolute;left:0;right:0;bottom:8px;text-align:center;font-size:15px;font-weight:700;text-shadow:0 1px 3px #000;padding:0 12px}
+.msg.ok{color:var(--ok)}.msg.bad{color:var(--warn)}
+.paused{position:absolute;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.7);font-size:18px;font-weight:700}
+.cam.p .paused{display:flex}
+.frame{flex:1;min-height:0;position:relative;background:var(--bg)}
+.frame iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:var(--bg)}
+.card{position:absolute;left:12px;right:12px;top:50%;transform:translateY(-50%);background:var(--sf2);border:2px solid var(--plt);border-radius:14px;padding:16px;z-index:5}
+.card.bad{border-color:var(--warn)}
+.card h3{font-size:17px;margin-bottom:6px}
+.card p,.card li{font-size:14px;line-height:1.6}
+.card ol{margin:4px 0 4px 18px}
+.card .s{color:var(--mu);font-size:13px}
+.card .go{display:block;width:100%;margin-top:10px;padding:12px 0;border:0;border-radius:10px;background:var(--plt);color:#00131f;font-size:16px;font-weight:700;font-family:inherit}
+.setup{position:fixed;inset:0;z-index:20;background:var(--bg);display:none;flex-direction:column;justify-content:center;padding:24px}
+.setup.show{display:flex}
+.setup h2{font-size:20px;margin-bottom:10px}
+.setup p{font-size:15px;line-height:1.7;color:var(--mu);margin-bottom:14px}
+.setup input{width:100%;padding:14px 12px;border-radius:10px;border:1.5px solid var(--bd);background:#000;color:var(--tx);font-size:15px}
+.setup button{margin-top:12px;width:100%;padding:15px 0;border:0;border-radius:10px;background:var(--plt);color:#00131f;font-size:17px;font-weight:700;font-family:inherit}
+.setup .err{color:var(--warn);font-size:14px;margin-top:8px;min-height:20px}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="top">
+    <b>📷 ARRNN 스캐너<small id="st">연결 중…</small></b>
+    <button class="tb" id="bTorch" onclick="torch()" style="display:none">💡</button>
+    <button class="tb" id="bPause" onclick="pause()">⏸ 멈춤</button>
+    <button class="tb" onclick="showSetup()">⚙</button>
+  </div>
+  <div class="cam" id="cam">
+    <div id="reader"></div>
+    <div class="box" id="box"></div>
+    <div class="msg" id="msg">카메라 켜는 중…</div>
+    <div class="paused" onclick="pause()">⏸ 멈춤 — 눌러서 다시 읽기</div>
+    <div id="card"></div>
+  </div>
+  <div class="frame"><iframe id="app" title="입고검수 프로그램" allow="clipboard-read; clipboard-write; fullscreen"></iframe></div>
+</div>
+
+<div class="setup" id="setup">
+  <h2>앱 주소 넣기 (처음 한 번)</h2>
+  <p>관리자에게 받은 <b>입고검수 프로그램 주소</b>를 붙여 넣으세요.<br>https://script.google.com/macros/s/…/exec 형태입니다. 이 폰에만 저장됩니다.</p>
+  <input id="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <div class="err" id="err"></div>
+  <button onclick="saveUrl()">저장하고 열기</button>
+</div>
+
+<script>
+/* ── 조절 값 ── */
+var GAP_MS = 1500;        // 같은 바코드를 한 번 더 세려면 화면 밖으로 이만큼 뺐다가 다시 비춤
+var FPS = 12;             // 1초에 몇 번 읽기를 시도할지
+
+var cam = null, last = '', seen = 0, ready = false, paused = false, torchOn = false;
+function $(id) { return document.getElementById(id); }
+function ls(k, v) { try { if (v === undefined) return localStorage.getItem(k) || ''; localStorage.setItem(k, v); } catch (e) { return ''; } }
+function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+function msg(t, cls) { var m = $('msg'); m.textContent = t; m.className = 'msg' + (cls ? ' ' + cls : ''); }
+function os() { var u = navigator.userAgent || ''; return /iPhone|iPad|iPod/i.test(u) ? 'ios' : /Android/i.test(u) ? 'android' : 'etc'; }
+
+/* ── 앱 주소 ── */
+function okUrl(u) { return /^https:\/\/script\.google\.com\/(macros\/|a\/macros\/[^\/]+\/|a\/[^\/]+\/macros\/)s\/[\w-]+\/exec\/?(\?.*)?$/.test(u); }   // 일반 · 회사(워크스페이스) 주소 모두
+function showSetup() { $('url').value = ls('scan:app'); $('err').textContent = ''; $('setup').classList.add('show'); }
+function saveUrl() {
+  var u = $('url').value.replace(/\s+/g, '');
+  if (!u) { $('err').textContent = '주소를 붙여 넣어 주세요.'; return; }
+  if (!okUrl(u)) { $('err').textContent = '주소가 맞지 않습니다 (' + u.slice(0, 60) + (u.length > 60 ? '…' : '') + '). script.google.com 으로 시작하고 /exec 로 끝나는 배포 주소를 넣어 주세요. 편집기 주소나 /dev 주소는 안 됩니다.'; return; }
+  ls('scan:app', u); $('setup').classList.remove('show'); openApp();
+}
+function openApp() {
+  var h = (location.hash.match(/[#&]app=([^&]+)/) || [])[1];   // 입고검수 앱에서 [스마트폰]을 눌러 넘어오면 앱 주소가 같이 옴
+  if (h) { try { h = decodeURIComponent(h); } catch (e) { h = ''; } if (okUrl(h)) ls('scan:app', h); try { history.replaceState(null, '', location.pathname); } catch (e) {} }
+  var u = ls('scan:app'); if (!okUrl(u)) return showSetup();
+  ready = false; $('st').textContent = '연결 중…';
+  $('app').src = u;
+}
+
+/* ── 앱에 보내기 — 구글 웹앱은 틀이 겹겹이라 안쪽 틀까지 모두 보낸다 ── */
+function deepPost(w, data, depth) {
+  try { w.postMessage(data, '*'); } catch (e) {}
+  if ((depth || 0) > 3) return;
+  try { for (var i = 0; i < w.frames.length; i++) deepPost(w.frames[i], data, (depth || 0) + 1); } catch (e) {}
+}
+function hello() { if (!ready) deepPost($('app').contentWindow, { arrnnShell: true }); }
+$('app').addEventListener('load', function () { hello(); setTimeout(hello, 800); setTimeout(hello, 2500); });
+setInterval(hello, 3000);   // 앱 안에서 화면이 바뀌어도 다시 알림
+window.addEventListener('message', function (e) {
+  var d = e.data; if (!d || typeof d !== 'object') return;
+  if (d.arrnnReady) { ready = true; $('st').textContent = '앱 연결됨'; return; }
+  if (d.arrnnAck !== undefined) {
+    if (d.ok) msg('✓ ' + d.arrnnAck + ' — 아래 화면 확인', 'ok');
+    else { msg('스캔 칸이 없는 화면입니다 — 메뉴·문서 정보부터 진행하세요', 'bad'); flash('miss'); last = ''; }   // 못 받았으면 같은 바코드를 다시 읽게
+  }
+});
+
+/* ── 카메라 ── */
+function card(html, bad) { $('card').innerHTML = html ? '<div class="card' + (bad ? ' bad' : '') + '">' + html + '</div>' : ''; }
+function blocked() {
+  card('<h3>⚠ 카메라가 막혀 있어요</h3>'
+    + (os() === 'ios'
+      ? '<ol><li>주소창 <b>「가가」</b>(또는 ⓘ) → <b>웹 사이트 설정</b> → <b>카메라 → 허용</b></li></ol><p class="s">또는 설정 → Safari → 카메라 → 허용 (매번 묻지 않게 하려면 이것도)</p>'
+      : '<ol><li>주소창 왼쪽 <b>ⓘ</b>/자물쇠 → <b>권한</b> → <b>카메라 → 허용</b></li></ol><p class="s">목록에 없으면 휴대폰 설정 → 애플리케이션 → Chrome → 권한 → 카메라 → 허용</p>')
+    + '<button class="go" onclick="card(\'\');start()">다시 시도</button>', true);
+  msg('');
+}
+function start() {
+  if (cam) return;
+  if (!window.Html5Qrcode) { card('<h3>스캔 기능을 불러오지 못했어요</h3><p>인터넷 연결을 확인하고 새로고침해 주세요.</p><button class="go" onclick="location.reload()">새로고침</button>', true); return; }
+  msg('카메라 켜는 중…');
+  var F = Html5QrcodeSupportedFormats;
+  cam = new Html5Qrcode('reader', { verbose: false, formatsToSupport: [F.CODE_128, F.EAN_13, F.EAN_8, F.CODE_39, F.UPC_A, F.QR_CODE],
+                                    experimentalFeatures: { useBarCodeDetectorIfSupported: true } });
+  cam.start({ facingMode: 'environment' },
+    { fps: FPS, videoConstraints: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 }, advanced: [{ focusMode: 'continuous' }] } },
+    hit, function () {})
+    .then(function () {
+      msg('바코드를 네모 안에 가로로 맞추세요');
+      try { if (cam.getRunningTrackCameraCapabilities().torchFeature().isSupported()) $('bTorch').style.display = ''; } catch (e) {}
+    })
+    .catch(function (e) {
+      var n = (e && (e.name || String(e))) || '';
+      try { cam.clear(); } catch (x) {} cam = null;
+      if (/NotAllowed|Permission/i.test(n)) return blocked();
+      msg('');
+      if (/NotFound|Overconstrained|DevicesNotFound/i.test(n)) return card('<h3>이 기기에는 카메라가 없어요</h3><p>PC에서는 아래 앱을 그냥 쓰면 됩니다. 카메라 스캔은 <b>휴대폰</b>으로 이 주소를 열어 주세요.</p><button class="go" onclick="card(\'\')">확인</button>', true);
+      if (/NotReadable|TrackStart/i.test(n)) return card('<h3>다른 앱이 카메라를 쓰고 있어요</h3><p>카메라 앱을 닫고 다시 시도해 주세요.</p><button class="go" onclick="card(\'\');start()">다시 시도</button>', true);
+      card('<h3>카메라를 켜지 못했어요</h3><p class="s">' + esc(n) + '</p><button class="go" onclick="card(\'\');start()">다시 시도</button>', true);
+    });
+}
+function stop() { var c = cam; cam = null; $('bTorch').style.display = 'none'; torchOn = false; $('bTorch').classList.remove('on'); if (c) c.stop().then(function () { try { c.clear(); } catch (e) {} }).catch(function () {}); }
+function flash(k) { var b = $('box'); b.classList.add(k); setTimeout(function () { b.classList.remove(k); }, 400); }
+function hit(text) {
+  if (paused) return;
+  var v = String(text || '').trim(), now = Date.now(); if (!v) return;
+  if (v === last && now - seen < GAP_MS) { seen = now; return; }   // 같은 바코드를 계속 비추는 중 — 세지 않음
+  last = v; seen = now;
+  try { if (navigator.vibrate) navigator.vibrate(60); } catch (e) {}
+  flash('hit');
+  if (!ready) { msg('앱이 아직 연결되지 않았습니다 — 잠시 뒤 다시 비추세요', 'bad'); last = ''; return; }
+  msg('읽음: ' + v);
+  deepPost($('app').contentWindow, { arrnnScan: v });
+}
+function pause() {
+  paused = !paused; last = ''; $('cam').classList.toggle('p', paused);
+  $('bPause').textContent = paused ? '▶ 읽기' : '⏸ 멈춤'; $('bPause').classList.toggle('on', paused);
+}
+function torch() {
+  if (!cam) return;
+  try { torchOn = !torchOn; cam.getRunningTrackCameraCapabilities().torchFeature().apply(torchOn); $('bTorch').classList.toggle('on', torchOn); } catch (e) {}
+}
+document.addEventListener('visibilitychange', function () { if (document.hidden) stop(); else start(); });   // 화면을 끄면 카메라도 끔
+
+openApp();
+start();
+</script>
+</body>
+</html>
