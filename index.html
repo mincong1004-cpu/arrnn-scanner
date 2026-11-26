@@ -246,10 +246,31 @@ function torch() {
   track.applyConstraints({ advanced: [{ torch: torchOn }] }).catch(function () {});
   $('bTorch').classList.toggle('on', torchOn);
 }
-document.addEventListener('visibilitychange', function () { if (document.hidden) stop(); else start(); });   // 화면을 끄면 카메라도 끔
+document.addEventListener('visibilitychange', function () { if (document.hidden) stop(); else if (!isPda()) start(); });   // 화면을 끄면 카메라도 끔
+
+/* ── PDA 보호 — PDA 에서 이 페이지가 열리면 카메라를 켜지 않고, PDA 스캐너 입력은 아래 앱으로 그대로 넘긴다 ── */
+var PDA_UA = /SL20|SL10|SM15|SM20|M3SM|M3 ?Mobile|TC2\d|TC5\d|MC33|PM\d{2}|CT40|CT60|EDA\d{2}/i;
+function isPda() { return PDA_UA.test(navigator.userAgent || '') || ls('scan:pda') === '1'; }
+function backToApp() {   // 스캐너 없이 원래 앱 화면으로 (이 탭을 앱으로 바꿈 — 다시 켜도 스캐너가 열리지 않음)
+  stop(); var u = ls('scan:app'); if (okUrl(u)) location.replace(u.replace(/\?.*$/, '')); else history.back();
+}
+function pdaCard() {
+  card('<h3>⛔ PDA에서는 카메라를 켜지 않아요</h3><p>PDA 스캐너를 그대로 쓰면 됩니다. 아래 버튼으로 원래 앱 화면으로 돌아가세요.</p>'
+    + '<button class="go" onclick="backToApp()">원래 앱으로 돌아가기</button>'
+    + '<p class="s" style="margin-top:10px">휴대폰인데 잘못 나왔다면 <a href="#" style="color:#4db8ff" onclick="ls(\'scan:pda\',\'\');card(\'\');start();return false">카메라 켜기</a></p>', true);
+  msg('');
+}
+/* PDA 스캐너(키보드처럼 글자 + Enter 를 보냄)가 이 페이지로 들어오면 모아서 앱에 보냄 */
+var kbuf = '', kT = null;
+document.addEventListener('keydown', function (e) {
+  if ($('setup').classList.contains('show')) return;
+  if (e.key === 'Enter') { var v = kbuf.trim(); kbuf = ''; if (v) { last = ''; hit(v); } return; }
+  if (e.key && e.key.length === 1) { kbuf += e.key; clearTimeout(kT); kT = setTimeout(function () { kbuf = ''; }, 800); }
+});
+window.addEventListener('pagehide', stop);   // 다른 화면으로 가면 카메라를 확실히 끔
 
 openApp();
-start();
+if (isPda()) pdaCard(); else start();
 </script>
 </body>
 </html>
