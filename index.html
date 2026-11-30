@@ -192,11 +192,14 @@ function start() {
     .then(function (st) {
       stream = st; track = st.getVideoTracks()[0];
       track.onended = function () { restartCam('카메라가 꺼졌어요 — 다시 켜는 중…'); };   // 전화 · 알림 · 다른 앱 때문에 카메라가 끊긴 경우
+      track.onmute = function () { msg('📞 통화 등으로 카메라가 잠시 멈췄어요 — 끝나면 자동으로 다시 켜져요', 'bad'); };
+      track.onunmute = function () { frameAt = Date.now(); var vv = $('vid'); if (vv.paused) vv.play().catch(function () {}); msg('카메라 다시 연결됨'); };
       var v = $('vid'); v.srcObject = st; v.setAttribute('playsinline', ''); v.muted = true;
       return v.play().catch(function () {});
     })
     .then(function () {
       if (!stream) return;
+      camRetry = 0; frameAt = Date.now();
       msg('바코드를 네모 안에 가로로 (15~25cm)');
       try { track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(function () {}); } catch (e) {}
       var c = {}; try { c = track.getCapabilities ? track.getCapabilities() : {}; } catch (e) {}
@@ -210,7 +213,11 @@ function start() {
       if (/NotAllowed|Permission/i.test(n)) return blocked();
       msg('');
       if (/NotFound|Overconstrained|DevicesNotFound/i.test(n)) return card('<h3>이 기기에는 카메라가 없어요</h3><p>PC에서는 아래 앱을 그냥 쓰면 됩니다. 카메라 스캔은 <b>휴대폰</b>으로 이 주소를 열어 주세요.</p><button class="go" onclick="card(\'\')">확인</button>', true);
-      if (/NotReadable|TrackStart/i.test(n)) return card('<h3>다른 앱이 카메라를 쓰고 있어요</h3><p>카메라 앱을 닫고 다시 시도해 주세요.</p><button class="go" onclick="card(\'\');start()">다시 시도</button>', true);
+      if (/NotReadable|TrackStart|Abort/i.test(n) && camRetry < 200) {   // 통화 중 · 다른 앱이 카메라 사용 중 → 3초마다 저절로 다시 시도 (통화가 끝나면 바로 켜짐)
+        camRetry++; msg('📞 통화 중이거나 다른 앱이 카메라를 쓰고 있어요 — 끝나면 자동으로 다시 켜져요', 'bad');
+        clearTimeout(camRetryT); camRetryT = setTimeout(function () { if (!document.hidden && !stream) start(); }, 3000); return;
+      }
+      if (/NotReadable|TrackStart/i.test(n)) return card('<h3>다른 앱이 카메라를 쓰고 있어요</h3><p>카메라 앱을 닫고 다시 시도해 주세요.</p><button class="go" onclick="card(\'\');camRetry=0;start()">다시 시도</button>', true);
       card('<h3>카메라를 켜지 못했어요</h3><p class="s">' + esc(n) + '</p><button class="go" onclick="card(\'\');start()">다시 시도</button>', true);
     });
 }
@@ -236,7 +243,7 @@ function loop1() {
   }).catch(function () {}).then(function () { busy = false; loopT = setTimeout(loop, 60); });
 }
 /* ── 멈춤 감시 — 판독이 걸렸거나(3초 넘게 응답 없음) 화면이 멈췄으면(4초 넘게 같은 장면) 알아서 다시 시작 ── */
-var restarting = false, sameMsgAt = 0;
+var restarting = false, sameMsgAt = 0, camRetry = 0, camRetryT = null;
 function restartCam(why) {
   if (restarting || document.hidden || isPda()) return;
   restarting = true; msg(why || '다시 켜는 중…', 'bad');
@@ -317,7 +324,9 @@ function torch() {
   track.applyConstraints({ advanced: [{ torch: torchOn }] }).catch(function () {});
   $('bTorch').classList.toggle('on', torchOn);
 }
-document.addEventListener('visibilitychange', function () { if (document.hidden) stop(); else if (!isPda()) start(); });   // 화면을 끄면 카메라도 끔
+document.addEventListener('visibilitychange', function () { if (document.hidden) stop(); else if (!isPda()) { camRetry = 0; start(); } });
+$('vid').addEventListener('pause', function () { var vv = this; if (stream && !document.hidden) setTimeout(function () { vv.play().catch(function () {}); }, 300); });   // 통화 뒤 영상이 멈춰 있으면 다시 재생
+window.addEventListener('focus', function () { if (!isPda() && !document.hidden) { if (!stream) { camRetry = 0; start(); } else if (Date.now() - frameAt > 2000) restartCam('카메라 다시 켜는 중…'); } });   // 화면을 끄면 카메라도 끔
 
 /* ── PDA 보호 — PDA 에서 이 페이지가 열리면 카메라를 켜지 않고, PDA 스캐너 입력은 아래 앱으로 그대로 넘긴다 ── */
 var PDA_UA = /SL20|SL10|SM15|SM20|M3SM|M3 ?Mobile|TC2\d|TC5\d|MC33|PM\d{2}|CT40|CT60|EDA\d{2}/i;
