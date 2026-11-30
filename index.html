@@ -116,9 +116,9 @@ function deepPost(w, data, depth) {
   if ((depth || 0) > 3) return;
   try { for (var i = 0; i < w.frames.length; i++) deepPost(w.frames[i], data, (depth || 0) + 1); } catch (e) {}
 }
-function hello() { if (!ready) deepPost($('app').contentWindow, { arrnnShell: true }); }
+function hello() { if (!ready || appState !== 'ready') deepPost($('app').contentWindow, { arrnnShell: true }); }   // 연결 전 · 앱이 「불러오는 중」이라고 한 뒤에는 계속 물어봄 (끝났는데 못 듣고 멈춰 있지 않게)
 $('app').addEventListener('load', function () { hello(); setTimeout(hello, 800); setTimeout(hello, 2500); });
-setInterval(hello, 3000);   // 앱 안에서 화면이 바뀌어도 다시 알림
+setInterval(hello, 2000);   // 앱 안에서 화면이 바뀌어도 다시 알림
 window.addEventListener('message', function (e) {
   var d = e.data; if (!d || typeof d !== 'object') return;
   if (d.arrnnReady) { if (!ready) $('st').textContent = '앱 연결됨'; ready = true; setAppState(d.state || 'ready'); return; }   // 예전 앱(state 없음)은 바로 준비된 것으로
@@ -191,6 +191,7 @@ function start() {
   navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } })
     .then(function (st) {
       stream = st; track = st.getVideoTracks()[0];
+      track.onended = function () { restartCam('카메라가 꺼졌어요 — 다시 켜는 중…'); };   // 전화 · 알림 · 다른 앱 때문에 카메라가 끊긴 경우
       var v = $('vid'); v.srcObject = st; v.setAttribute('playsinline', ''); v.muted = true;
       return v.play().catch(function () {});
     })
@@ -214,9 +215,13 @@ function start() {
     });
 }
 /** 한 장씩 판독 — 앞 판독이 끝나야 다음 장 (느린 폰에서도 밀리지 않게) */
+var loopAt = 0, busyAt = 0, frameT = -1, frameAt = 0;
 function loop() {
-  clearTimeout(loopT);
+  clearTimeout(loopT); loopAt = Date.now();
   if (!stream) return;
+  try { loop1(); } catch (e) { busy = false; loopT = setTimeout(loop, 300); }   // 한 번 오류가 나도 판독이 멈추지 않게
+}
+function loop1() {
   var v = $('vid');
   if (busy || paused || !v.videoWidth) { loopT = setTimeout(loop, 120); return; }
   var vw = v.videoWidth, vh = v.videoHeight, bw = Math.round(vw * BAND_W), bh = Math.round(vh * BAND_H), sx = Math.round((vw - bw) / 2), sy = Math.round((vh - bh) / 2);
@@ -224,12 +229,29 @@ function loop() {
   if (!cv) { cv = document.createElement('canvas'); cx = cv.getContext('2d', { willReadFrequently: true }); }
   if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
   cx.drawImage(v, sx, sy, bw, bh, 0, 0, cw, ch);
-  busy = true;
+  busy = true; busyAt = Date.now();
   det.detect(cv).then(function (r) {
     tries++;
     if (r && r.length) hit(r[0].rawValue);
   }).catch(function () {}).then(function () { busy = false; loopT = setTimeout(loop, 60); });
 }
+/* ── 멈춤 감시 — 판독이 걸렸거나(3초 넘게 응답 없음) 화면이 멈췄으면(4초 넘게 같은 장면) 알아서 다시 시작 ── */
+var restarting = false, sameMsgAt = 0;
+function restartCam(why) {
+  if (restarting || document.hidden || isPda()) return;
+  restarting = true; msg(why || '다시 켜는 중…', 'bad');
+  stop(); det = null;
+  setTimeout(function () { restarting = false; start(); }, 400);
+}
+setInterval(function () {
+  if (!stream || paused || restarting || document.hidden) return;
+  var now = Date.now(), v = $('vid');
+  if (busy && now - busyAt > 3000) { busy = false; det = makeDetector(); msg('판독 다시 시작', 'bad'); }   // 판독이 응답 없이 걸림 → 판독기만 새로
+  if (now - loopAt > 3000) loop();                                                                   // 판독 반복이 끊김 → 다시 돌림
+  if (v.currentTime !== frameT) { frameT = v.currentTime; frameAt = now; }
+  else if (now - frameAt > 4000) restartCam('카메라 화면이 멈춰서 다시 켜는 중…');                       // 영상이 멈춤 → 카메라를 껐다 켬
+  if (track && track.readyState === 'ended') restartCam('카메라가 꺼졌어요 — 다시 켜는 중…');
+}, 1000);
 function stop() {
   clearTimeout(loopT); busy = false;
   var st = stream; stream = null; track = null;
@@ -273,9 +295,13 @@ function badBeep() { var n = Date.now(); if (n - badAt > 2000) { badAt = n; beep
 function hit(text) {
   if (paused) return;
   var v = String(text || '').trim(), now = Date.now(); if (!v) return;
-  if (v === last && now - seen < GAP_MS) { seen = now; return; }   // 같은 바코드를 계속 비추는 중 — 세지 않음
+  if (v === last && now - seen < GAP_MS) {   // 같은 바코드를 계속 비추는 중 — 세지 않음
+    seen = now;
+    if (now - sameMsgAt > 2500) { sameMsgAt = now; msg('같은 바코드 — 다시 읽으려면 잠깐 화면 밖으로 뺐다가 비추세요'); }
+    return;
+  }
   if (ready && appState !== 'ready') { if (appState !== 'fail') msg('⏳ 상품 자료 불러오는 중 — 끝나면 바로 읽어요', 'bad'); return; }   // 보내지 않고 기다림 (끝나면 같은 바코드를 바로 다시 읽음)
-  last = v; seen = now;
+  last = v; seen = now; sameMsgAt = now;   // 같은 바코드 안내는 계속 비춘 지 2.5초 뒤에만
   flash('hit');
   if (!ready) { badBeep(); msg('⏳ 앱 연결 중 — 잠시 뒤 다시', 'bad'); last = ''; return; }
   msg('읽음: ' + v);
